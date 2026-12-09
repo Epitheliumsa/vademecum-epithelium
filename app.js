@@ -1,6 +1,6 @@
 // CONFIGURACIÓN
 // Versión publicada: al cambiar, la app ofrece actualizarse (se genera junto con version.txt)
-const APP_VERSION = '202612090938';
+const APP_VERSION = '202612091043';
 
 // Usuarios internos de Epithelium. Los que tienen "zona" son comerciales y solo
 // ven el portafolio de los clientes de esa zona; los que no tienen zona ven el
@@ -1294,6 +1294,7 @@ async function cargarPortafoliosClientes(lista) {
 }
 
 let filtroClientesId = 0;
+let productosPorComponente = null;   // con filtro por componente: los productos encontrados, con su cliente
 async function filtrarListaClientes() {
     const q = normalizar(document.getElementById('clSearchName').value);
     const zona = document.getElementById('clZona').value;
@@ -1304,9 +1305,12 @@ async function filtrarListaClientes() {
         await cargarPortafoliosClientes(lista);
         if (id !== filtroClientesId) return;   // se siguió escribiendo mientras cargaba
         // Clientes con al menos un producto que tenga todos los componentes elegidos
-        lista = lista.map(c => ({ ...c, coincidencias: (portafoliosCache.get(c.huella) || []).filter(p => { const t = normalizar(p['Componentes']); return terminos.every(x => t.includes(x)); }).length }))
-            .filter(c => c.coincidencias > 0);
-    }
+        lista = lista.map(c => ({ ...c, productosCoinciden: (portafoliosCache.get(c.huella) || []).filter(p => { const t = normalizar(p['Componentes']); return terminos.every(x => t.includes(x)); }) }))
+            .filter(c => c.productosCoinciden.length > 0);
+        // Se muestran los productos, cada uno con el cliente arriba a la derecha
+        productosPorComponente = lista.flatMap(c => c.productosCoinciden.map(p => ({ ...p, tienda: c.cliente })))
+            .sort((a, b) => a.tienda.localeCompare(b.tienda, 'es', { sensitivity: 'base' }) || compararProductos(a, b));
+    } else productosPorComponente = null;
     clientesFiltrados = lista;
     mostrarListaClientes();
 }
@@ -1314,6 +1318,12 @@ async function filtrarListaClientes() {
 function mostrarListaClientes() {
     const container = document.getElementById('clResultados');
     container.innerHTML = '';
+    if (productosPorComponente) {
+        if (!productosPorComponente.length) { container.innerHTML = '<div class="no-results">No se encontraron productos</div>'; return; }
+        container.innerHTML = `<div class="aviso-nuevo">🔎 ${productosPorComponente.length} ${productosPorComponente.length === 1 ? 'producto' : 'productos'} en ${clientesFiltrados.length} ${clientesFiltrados.length === 1 ? 'cliente' : 'clientes'}</div>`;
+        productosPorComponente.forEach(p => container.appendChild(crearTarjetaProducto(p, 'theme-port')));
+        return;
+    }
     if (clientesFiltrados.length === 0) {
         container.innerHTML = '<div class="no-results">No se encontraron clientes</div>';
         return;
@@ -1324,7 +1334,7 @@ function mostrarListaClientes() {
         card.onclick = () => abrirPortafolioDeCliente(c.huella, c.cliente);
         // El equipo ve la zona de cada cliente; el comercial ya está dentro de su zona
         const zona = (modoUsuario === 'equipo' && c.zona) ? `<span class="cliente-zona">${c.zona}</span>` : '';
-        card.innerHTML = `<h3>${c.cliente}${zona}</h3>` + (c.coincidencias ? `<p class="tienda-etiqueta">${c.coincidencias} ${c.coincidencias === 1 ? 'producto' : 'productos'} con ese componente</p>` : '');
+        card.innerHTML = `<h3>${c.cliente}${zona}</h3>`;
         container.appendChild(card);
     });
 }
@@ -1445,6 +1455,20 @@ function filtrar(k = 'prod') {
 // Nombre del mismo producto en Epithelium, marcado con el símbolo del logo
 const lineaEpithelium = nombre => `<p class="nombre-epithelium" title="Nombre Epithelium"><img src="logo-simbolo.png" alt="Epithelium"><span>${nombre}</span></p>`;
 
+// Tarjeta de un producto (usada en los vademécums y en la búsqueda por componente de la lista de clientes)
+function crearTarjetaProducto(p, tema) {
+    const esNuevo = p['Etiquetas de producto'] === 'Nuevo';
+    const esMuestra = p['Etiquetas de producto'] === 'Muestras';
+    const color = esMuestra ? null : colorProductoCat(p['Categoría del Producto']);   // las muestras llevan su propio color, sea cual sea su categoría
+    const card = document.createElement('div');
+    card.className = (esNuevo ? 'producto-card es-nuevo' : 'producto-card') + (esMuestra ? ' es-muestra' : '') + (color ? ' mp-card' : '');
+    card.onclick = () => mostrarDetalle(p, tema);
+    const badge = p.nuevoEpithelium ? '<span class="badge-nuevo">NUEVO EPITHELIUM</span>' : (esNuevo ? '<span class="badge-nuevo">NUEVO</span>' : '');
+    const barra = color ? `<span class="mp-barra" style="background:${rgbaHex(color, 0.55)}"></span>` : '';
+    card.innerHTML = `${barra}${p.tienda ? `<div class="tienda-fila"><span class="tienda-tag">${p.tienda}</span></div>` : ''}<h3>${p['Nombre']}${badge}</h3>${p.nombreEpithelium ? lineaEpithelium(p.nombreEpithelium) : ''}${p['Componentes'] ? `<p><strong>Componentes:</strong> ${p['Componentes']}</p>` : ''}<p><strong>Forma:</strong> ${p['Forma Farmacéutica']}</p>${p['Categoría del Producto'] ? `<p><strong>Categoría:</strong> ${p['Categoría del Producto']}</p>` : ''}${p['Indicación'] ? `<p style="font-size: 12px; color: #999; margin-top: 8px;">${p['Indicación'].substring(0, 100)}...</p>` : ''}`;
+    return card;
+}
+
 function mostrarResultados(k = 'prod') {
     const cat = CATALOGOS[k];
     const lista = cat.filtrados;
@@ -1471,16 +1495,7 @@ function mostrarResultados(k = 'prod') {
             container.appendChild(sep);
             separadorPuesto = true;
         }
-        const esNuevo = p['Etiquetas de producto'] === 'Nuevo';
-        const esMuestra = p['Etiquetas de producto'] === 'Muestras';
-        const color = esMuestra ? null : colorProductoCat(p['Categoría del Producto']);   // las muestras llevan su propio color, sea cual sea su categoría
-        const card = document.createElement('div');
-        card.className = (esNuevo ? 'producto-card es-nuevo' : 'producto-card') + (esMuestra ? ' es-muestra' : '') + (color ? ' mp-card' : '');
-        card.onclick = () => mostrarDetalle(p, cat.tema);
-        const badge = p.nuevoEpithelium ? '<span class="badge-nuevo">NUEVO EPITHELIUM</span>' : (esNuevo ? '<span class="badge-nuevo">NUEVO</span>' : '');
-        const barra = color ? `<span class="mp-barra" style="background:${rgbaHex(color, 0.55)}"></span>` : '';
-        card.innerHTML = `${barra}${p.tienda ? `<div class="tienda-fila"><span class="tienda-tag">${p.tienda}</span></div>` : ''}<h3>${p['Nombre']}${badge}</h3>${p.nombreEpithelium ? lineaEpithelium(p.nombreEpithelium) : ''}${p['Componentes'] ? `<p><strong>Componentes:</strong> ${p['Componentes']}</p>` : ''}<p><strong>Forma:</strong> ${p['Forma Farmacéutica']}</p>${p['Categoría del Producto'] ? `<p><strong>Categoría:</strong> ${p['Categoría del Producto']}</p>` : ''}${p['Indicación'] ? `<p style="font-size: 12px; color: #999; margin-top: 8px;">${p['Indicación'].substring(0, 100)}...</p>` : ''}`;
-        container.appendChild(card);
+        container.appendChild(crearTarjetaProducto(p, cat.tema));
     });
 }
 
