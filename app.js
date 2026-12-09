@@ -1,6 +1,6 @@
 // CONFIGURACIÓN
 // Versión publicada: al cambiar, la app ofrece actualizarse (se genera junto con version.txt)
-const APP_VERSION = '202611191235';
+const APP_VERSION = '202612090938';
 
 // Usuarios internos de Epithelium. Los que tienen "zona" son comerciales y solo
 // ven el portafolio de los clientes de esa zona; los que no tienen zona ven el
@@ -1083,7 +1083,7 @@ function sugerirComponentes(inputId, listaId) {
         lista.appendChild(option);
     });
 }
-[['searchComponents', 'dlComponentes'], ['pfSearchComponents', 'pfDlComponentes'], ['mpSearchUso', 'dlUsos']].forEach(([inp, dl]) =>
+[['clSearchComponents', 'clDlComponentes'], ['searchComponents', 'dlComponentes'], ['pfSearchComponents', 'pfDlComponentes'], ['mpSearchUso', 'dlUsos']].forEach(([inp, dl]) =>
     document.getElementById(inp).addEventListener('input', () => sugerirComponentes(inp, dl)));
 
 // "Acido Glicolico 12%" -> "Acido Glicolico"
@@ -1251,6 +1251,10 @@ function clientesVisibles() {
 function abrirListaClientes() {
     clientesFiltrados = clientesVisibles();
     document.getElementById('clSearchName').value = '';
+    // Filtro por componente: solo para el equipo y los comerciales (vademécums internos)
+    const inputComp = document.getElementById('clSearchComponents');
+    inputComp.value = '';
+    inputComp.style.display = (modoUsuario === 'equipo' || modoUsuario === 'comercial') ? '' : 'none';
     const subtitulo = document.getElementById('clSubtitulo');
     subtitulo.textContent = modoUsuario === 'comercial' ? zonaUsuario : '';
     subtitulo.style.display = modoUsuario === 'comercial' ? '' : 'none';
@@ -1263,10 +1267,47 @@ function abrirListaClientes() {
     mostrarPantalla('clientsListScreen');
 }
 
-function filtrarListaClientes() {
+// Vademécums de los clientes (productos de cada portafolio), cargados al usar el filtro por componente
+const portafoliosCache = new Map();
+let cargandoPortafolios = null;
+async function cargarPortafoliosClientes(lista) {
+    const faltan = lista.filter(c => !portafoliosCache.has(c.huella));
+    if (!faltan.length) return;
+    if (cargandoPortafolios) return cargandoPortafolios;
+    cargandoPortafolios = (async () => {
+        let hechos = 0, i = 0;
+        const trabajador = async () => {
+            while (i < faltan.length) {
+                const c = faltan[i++];
+                const d = await datosPortafolio(c.huella);
+                if (d) portafoliosCache.set(c.huella, d.productos);
+                hechos++;
+                if (document.getElementById('clSearchComponents').value.trim()) {
+                    document.getElementById('clResultados').innerHTML = `<div class="no-results">Buscando en los vademécums de los clientes… ${hechos}/${faltan.length}</div>`;
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: 6 }, trabajador));
+        llenarDatalist('clDlComponentes', opcionesUnicas([...portafoliosCache.values()].flat().flatMap(componentesDe)));
+    })().finally(() => { cargandoPortafolios = null; });
+    return cargandoPortafolios;
+}
+
+let filtroClientesId = 0;
+async function filtrarListaClientes() {
     const q = normalizar(document.getElementById('clSearchName').value);
     const zona = document.getElementById('clZona').value;
-    clientesFiltrados = clientesVisibles().filter(c => normalizar(c.cliente).includes(q) && (!zona || c.zona === zona));
+    const terminos = normalizar(document.getElementById('clSearchComponents').value).split(/[,;]/).map(t => t.trim()).filter(Boolean);
+    let lista = clientesVisibles().filter(c => normalizar(c.cliente).includes(q) && (!zona || c.zona === zona));
+    const id = ++filtroClientesId;
+    if (terminos.length) {
+        await cargarPortafoliosClientes(lista);
+        if (id !== filtroClientesId) return;   // se siguió escribiendo mientras cargaba
+        // Clientes con al menos un producto que tenga todos los componentes elegidos
+        lista = lista.map(c => ({ ...c, coincidencias: (portafoliosCache.get(c.huella) || []).filter(p => { const t = normalizar(p['Componentes']); return terminos.every(x => t.includes(x)); }).length }))
+            .filter(c => c.coincidencias > 0);
+    }
+    clientesFiltrados = lista;
     mostrarListaClientes();
 }
 
@@ -1283,7 +1324,7 @@ function mostrarListaClientes() {
         card.onclick = () => abrirPortafolioDeCliente(c.huella, c.cliente);
         // El equipo ve la zona de cada cliente; el comercial ya está dentro de su zona
         const zona = (modoUsuario === 'equipo' && c.zona) ? `<span class="cliente-zona">${c.zona}</span>` : '';
-        card.innerHTML = `<h3>${c.cliente}${zona}</h3>`;
+        card.innerHTML = `<h3>${c.cliente}${zona}</h3>` + (c.coincidencias ? `<p class="tienda-etiqueta">${c.coincidencias} ${c.coincidencias === 1 ? 'producto' : 'productos'} con ese componente</p>` : '');
         container.appendChild(card);
     });
 }
